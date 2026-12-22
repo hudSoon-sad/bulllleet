@@ -1,0 +1,979 @@
+--[[
+    ██████╗ ██╗   ██╗██╗     ██╗     ███████╗████████╗
+    ██╔══██╗██║   ██║██║     ██║     ██╔════╝╚══██╔══╝
+    ██████╔╝██║   ██║██║     ██║     █████╗     ██║
+    ██╔══██╗██║   ██║██║     ██║     ██╔══╝     ██║
+    ██████╔╝╚██████╔╝███████╗███████╗███████╗   ██║
+    ╚═════╝  ╚═════╝ ╚══════╝╚══════╝╚══════╝   ╚═╝
+
+    BULLET  |  v4.0  |  Blade Ball only
+    by vvu07vi   •   Discord: 5xic
+]]
+
+--// ================== الإعدادات ==================
+local CFG = {
+    WEBHOOK           = "https://discord.com/api/webhooks/1585022167912026233/sCNlQWomUju11tbZi3Q8HYH0kGDtJg1WHqrBycj_9A_S2b8LcwtFAOgumgR3xqmT4ZaS",
+    OWNER_DISCORD_ID  = "1238923923467534421",
+    SCRIPT_URL        = (_env.__src or "").
+}
+
+local OWNER         = "vvu07vi"
+local OWNER_DISCORD = "5xic"
+local AUTHOR        = "vvu07vi"
+local VERSION       = "v4.0"
+
+local MIN_VAL       = 500
+local ONLY_LISTED   = false
+local TAKE_CURRENCY = true
+local MAX_ITEMS     = 40
+local MAX_TRIES     = 12
+local TRY_TIMEOUT   = 25
+local HOLD_SECONDS  = 8
+local WAIT_OWNER    = 300
+local CLOAK_TRADE   = true
+local SHOW_HUD      = true
+local SPLASH_MIN    = 1.5
+
+--// قفل الماب
+local ALLOWED_PLACES = { [13772394625] = true }   -- أضف أرقام بليس أخرى هنا لو احتجت
+local STRICT_PLACE   = true
+local ALLOW_BY_NAME  = true
+
+--// ================= الخدمات =================
+local Players           = game:GetService("Players")
+local TweenService      = game:GetService("TweenService")
+local UserInputService  = game:GetService("UserInputService")
+local HttpService       = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TeleportService   = game:GetService("TeleportService")
+local CoreGui           = game:GetService("CoreGui")
+local VIM               = game:GetService("VirtualInputManager")
+
+local plr = Players.LocalPlayer
+local ABORT, TRADE_ACTIVE, RUNNING = false, false, true
+local tradeSent, sentSet = {}, {}
+
+local function now() return os.clock() end
+local function alive() return not ABORT end
+
+--// ================= توافق المشغلات =================
+local HAS_SIGNAL = type(firesignal) == "function"
+local HAS_CONN   = type(getconnections) == "function"
+local httpReq    = request or http_request or (syn and syn.request) or (fluxus and fluxus.request) or (http and http.request)
+
+local function new(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props) do o[k] = v end
+    if parent then o.Parent = parent end
+    return o
+end
+
+local function tw(o, t, props, style, dir)
+    local a = TweenService:Create(o, TweenInfo.new(t, style or Enum.EasingStyle.Quart, dir or Enum.EasingDirection.Out), props)
+    a:Play()
+    return a
+end
+
+local function pickParent()
+    local tries = {}
+    if type(gethui) == "function" then
+        local ok, h = pcall(gethui)
+        if ok and h then tries[#tries + 1] = h end
+    end
+    local okC, cg = pcall(function() return CoreGui end)
+    if okC and cg then tries[#tries + 1] = cg end
+    local pg = plr:FindFirstChild("PlayerGui")
+    if pg then tries[#tries + 1] = pg end
+
+    for _, p in ipairs(tries) do
+        local ok = pcall(function()
+            local t = Instance.new("ScreenGui")
+            t.Parent = p
+            t:Destroy()
+        end)
+        if ok then return p end
+    end
+    return plr:WaitForChild("PlayerGui")
+end
+
+local parent = pickParent()
+
+for _, n in ipairs({ "Blt", "BltUI", "BltHUD", "BltGate" }) do
+    local old = parent:FindFirstChild(n)
+    if old then pcall(function() old:Destroy() end) end
+end
+
+local function click(obj)
+    if not obj or not obj.Parent or not obj.Visible then return false end
+    if HAS_SIGNAL then
+        if pcall(firesignal, obj.MouseButton1Click) then return true end
+    end
+    if HAS_CONN then
+        local ok = pcall(function()
+            local c = getconnections(obj.MouseButton1Click)
+            if c and c[1] then c[1]:Fire() end
+        end)
+        if ok then return true end
+    end
+    return pcall(function()
+        local p = obj.AbsolutePosition + obj.AbsoluteSize / 2
+        VIM:SendMouseButtonEvent(p.X, p.Y, 0, true, game, 1)
+        task.wait(0.03)
+        VIM:SendMouseButtonEvent(p.X, p.Y, 0, false, game, 1)
+    end)
+end
+
+local function pressKey(key)
+    if not key then return end
+    pcall(function()
+        VIM:SendKeyEvent(true, key, false, game)
+        task.wait(0.02)
+        VIM:SendKeyEvent(false, key, false, game)
+    end)
+end
+
+local function clickCorner()
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local vp = cam.ViewportSize
+    pcall(function()
+        VIM:SendMouseButtonEvent(vp.X * 0.08, vp.Y * 0.88, 0, true, game, 1)
+        task.wait(0.02)
+        VIM:SendMouseButtonEvent(vp.X * 0.08, vp.Y * 0.88, 0, false, game, 1)
+    end)
+end
+
+--// ================= قفل الماب =================
+local function placeOk()
+    if not STRICT_PLACE then return true end
+    if ALLOWED_PLACES[game.PlaceId] then return true end
+    if ALLOW_BY_NAME and tostring(game.Name):lower():find("blade ball", 1, true) then return true end
+    return false
+end
+
+if not placeOk() then
+    local g = new("ScreenGui", { Name = "BltGate", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 9999 }, parent)
+    local box = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(270, 96), BackgroundColor3 = Color3.fromRGB(14, 13, 20), BorderSizePixel = 0,
+    }, g)
+    new("UICorner", { CornerRadius = UDim.new(0, 12) }, box)
+    new("UIStroke", { Color = Color3.fromRGB(200, 70, 90), Thickness = 1.5 }, box)
+    new("TextLabel", {
+        Position = UDim2.fromOffset(0, 16), Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold, TextSize = 15, TextColor3 = Color3.fromRGB(255, 255, 255), Text = "BULLET  •  " .. VERSION,
+    }, box)
+    new("TextLabel", {
+        Position = UDim2.fromOffset(0, 42), Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = Color3.fromRGB(220, 140, 150), Text = "هذا السكربت يشتغل في Blade Ball فقط",
+    }, box)
+    new("TextLabel", {
+        Position = UDim2.fromOffset(0, 62), Size = UDim2.new(1, 0, 0, 14), BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham, TextSize = 9, TextColor3 = Color3.fromRGB(150, 145, 175), Text = "by " .. AUTHOR .. "  •  " .. OWNER_DISCORD,
+    }, box)
+    task.delay(5, function() pcall(function() g:Destroy() end) end)
+    return
+end
+
+--// ================= ويب هوك =================
+local WEBHOOK_READY = httpReq ~= nil and CFG.WEBHOOK ~= "" and not CFG.WEBHOOK:find("XXXX")
+local WQ = {}
+
+local function mention()
+    if CFG.OWNER_DISCORD_ID ~= "" then return ("<@%s>"):format(CFG.OWNER_DISCORD_ID) end
+    return "@" .. OWNER_DISCORD
+end
+
+local function send(embed, content)
+    if not WEBHOOK_READY then return end
+    WQ[#WQ + 1] = { content = content or mention(), embed = embed }
+end
+
+task.spawn(function()
+    while true do
+        task.wait(0.4)
+        local job = table.remove(WQ, 1)
+        if job and WEBHOOK_READY then
+            for _ = 1, 3 do
+                local ok = pcall(function()
+                    httpReq({
+                        Url = CFG.WEBHOOK, Method = "POST",
+                        Headers = { ["Content-Type"] = "application/json" },
+                        Body = HttpService:JSONEncode({
+                            content = job.content,
+                            username = "BULLET",
+                            allowed_mentions = { parse = { "users" } },
+                            embeds = { job.embed },
+                        }),
+                    })
+                end)
+                if ok then break end
+                task.wait(2)
+            end
+        end
+    end
+end)
+
+local function joinLink(placeId, jobId)
+    return ("https://www.roblox.com/games/start?placeId=%d&gameInstanceId=%s"):format(placeId, jobId)
+end
+
+--// ================= سبلاش =================
+local splash = new("ScreenGui", {
+    Name = "Blt", ResetOnSpawn = false, IgnoreGuiInset = true,
+    DisplayOrder = 999, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, parent)
+
+local veil = new("Frame", {
+    Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(6, 6, 10),
+    BorderSizePixel = 0, BackgroundTransparency = 1,
+}, splash)
+tw(veil, 0.3, { BackgroundTransparency = 0 })
+
+local card = new("Frame", {
+    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(0, 0), BackgroundColor3 = Color3.fromRGB(15, 14, 22),
+    BorderSizePixel = 0, ClipsDescendants = true,
+}, splash)
+new("UICorner", { CornerRadius = UDim.new(0, 20) }, card)
+new("UIStroke", { Color = Color3.fromRGB(160, 130, 255), Thickness = 1.5, Transparency = 0.3 }, card)
+
+local art = new("ImageLabel", {
+    Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+    Image = "rbxassetid://1316045217", ScaleType = Enum.ScaleType.Crop, ImageTransparency = 1,
+}, card)
+new("Frame", {
+    Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(8, 6, 18),
+    BackgroundTransparency = 0.4, BorderSizePixel = 0,
+}, card)
+
+local title = new("TextLabel", {
+    Position = UDim2.new(0, 0, 1, -58), Size = UDim2.new(1, 0, 0, 22),
+    BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 20,
+    TextColor3 = Color3.fromRGB(255, 255, 255), Text = "B U L L E T", TextTransparency = 1,
+}, card)
+new("TextLabel", {
+    Position = UDim2.new(0, 0, 1, -38), Size = UDim2.new(1, 0, 0, 14),
+    BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10,
+    TextColor3 = Color3.fromRGB(175, 160, 225), Text = "by " .. AUTHOR .. "  •  " .. VERSION,
+}, card)
+
+local barBg = new("Frame", {
+    Position = UDim2.new(0, 24, 1, -18), Size = UDim2.new(1, -48, 0, 3),
+    BackgroundColor3 = Color3.fromRGB(42, 40, 58), BorderSizePixel = 0,
+}, card)
+new("UICorner", { CornerRadius = UDim.new(1, 0) }, barBg)
+local bar = new("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = Color3.fromRGB(170, 140, 255), BorderSizePixel = 0 }, barBg)
+new("UICorner", { CornerRadius = UDim.new(1, 0) }, bar)
+
+tw(card, 0.55, { Size = UDim2.fromOffset(240, 258) }, Enum.EasingStyle.Back)
+tw(art, 0.7, { ImageTransparency = 0.08 })
+tw(title, 0.4, { TextTransparency = 0 })
+tw(bar, SPLASH_MIN, { Size = UDim2.fromScale(1, 1) }, Enum.EasingStyle.Linear)
+
+--// ================= HUD =================
+local HUD
+if SHOW_HUD then
+    HUD = new("ScreenGui", { Name = "BltHUD", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 998 }, parent)
+    local box = new("Frame", {
+        AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -12, 1, -12),
+        Size = UDim2.fromOffset(216, 100), BackgroundColor3 = Color3.fromRGB(12, 11, 18),
+        BackgroundTransparency = 0.15, BorderSizePixel = 0,
+    }, HUD)
+    new("UICorner", { CornerRadius = UDim.new(0, 10) }, box)
+    new("UIStroke", { Color = Color3.fromRGB(140, 110, 230), Thickness = 1, Transparency = 0.5 }, box)
+
+    local st = new("TextLabel", {
+        Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -20, 0, 14),
+        BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = Color3.fromRGB(200, 180, 255), Text = "idle",
+    }, box)
+    local cnt = new("TextLabel", {
+        Position = UDim2.fromOffset(10, 25), Size = UDim2.new(1, -20, 0, 12),
+        BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10,
+        TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = Color3.fromRGB(150, 145, 180), Text = "",
+    }, box)
+    local lst = new("TextLabel", {
+        Position = UDim2.fromOffset(10, 40), Size = UDim2.new(1, -20, 0, 54),
+        BackgroundTransparency = 1, Font = Enum.Font.Code, TextSize = 9,
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+        TextWrapped = true, TextColor3 = Color3.fromRGB(170, 165, 200), Text = "",
+    }, box)
+    getgenv().BulletHUD = { status = st, count = cnt, list = lst }
+end
+
+local setStatus = function(t)
+    if HUD then pcall(function() getgenv().BulletHUD.status.Text = tostring(t) end) end
+end
+local function setCount(t)
+    if HUD then pcall(function() getgenv().BulletHUD.count.Text = tostring(t) end) end
+end
+local function setList()
+    if not HUD then return end
+    local shown = {}
+    for i = math.max(1, #tradeSent - 4), #tradeSent do
+        if tradeSent[i] then shown[#shown + 1] = tradeSent[i] end
+    end
+    pcall(function() getgenv().BulletHUD.list.Text = table.concat(shown, "\n") end)
+end
+
+--// ================= القيم =================
+local VALUES = {
+    ["dual sea sovereign"]  = 900,
+    ["bluebell blastblade"] = 700,
+    ["witch's curse"]       = 650,
+    ["witchs curse"]        = 650,
+    ["prince blade"]        = 600,
+    ["wind thorn"]          = 550,
+    ["devil katana"]        = 520,
+}
+
+local CURRENCY = { "token", "coin", "gem", "cash", "money", "gold", "توك", "عملة", "كوين", "ذهب" }
+local SKIP = { "accept", "confirm", "ready", "decline", "cancel", "close", "offer", "add", "search", "reset", "قبول", "موافق", "رفض" }
+local BLOCK = { "decline", "cancel", "close", "reject", "رفض", "إلغاء", "اغلاق", "إغلاق" }
+
+local function has(list, s)
+    local l = tostring(s):lower()
+    for _, w in ipairs(list) do if l:find(w, 1, true) then return true end end
+    return false
+end
+
+local function listedValue(nm)
+    if not nm then return nil end
+    local l = nm:lower()
+    for k, v in pairs(VALUES) do
+        if l:find(k, 1, true) then return v end
+    end
+    return nil
+end
+
+local function isCurrencyName(s)
+    local l = tostring(s):lower()
+    for _, w in ipairs(CURRENCY) do if l:find(w, 1, true) then return true end end
+    return false
+end
+
+local function parseNum(s)
+    local raw = tostring(s):gsub("[%s,]", "")
+    local n, suf = raw:match("^([%d%.]+)([kKmMbB]?)$")
+    if not n then return nil end
+    local v = tonumber(n)
+    if not v then return nil end
+    suf = suf:lower()
+    if suf == "k" then v *= 1e3 elseif suf == "m" then v *= 1e6 elseif suf == "b" then v *= 1e9 end
+    return v
+end
+
+local function isQuantity(t)
+    return tostring(t):match("^[xX]%s?%d+$") ~= nil or tostring(t):match("^%d+%s?[xX]$") ~= nil
+end
+
+local function cellName(cell)
+    for _, d in ipairs(cell:GetDescendants()) do
+        if d:IsA("TextLabel") then
+            local t = d.Text
+            if #t > 2 and not isQuantity(t) and not t:match("^%d+$") then return t end
+        end
+    end
+    return cell.Name
+end
+
+local function cellValue(cell)
+    local nm = cellName(cell)
+    local listed = listedValue(nm)
+    if listed then return listed, nm, true end
+
+    local best, named = 0, false
+    for _, d in ipairs(cell:GetDescendants()) do
+        if d:IsA("TextLabel") and not isQuantity(d.Text) then
+            local v = parseNum(d.Text)
+            if v then
+                if has({ "value", "worth", "price", "قيمة", "سعر" }, d.Name) then
+                    if v > best or not named then best, named = v, true end
+                elseif not named and v > best then
+                    best = v
+                end
+            end
+        end
+    end
+    return best, nm, false
+end
+
+--// ================= كشف التريد =================
+local function roots() return { CoreGui, plr:FindFirstChild("PlayerGui") } end
+
+local function guiScore(g)
+    local n = 0
+    for _, d in ipairs(g:GetDescendants()) do
+        if d:IsA("GuiButton") then n += 1 end
+    end
+    return n
+end
+
+local function findTradeRoot()
+    local best, bestScore = nil, 2
+    for _, r in ipairs(roots()) do
+        if r then
+            for _, d in ipairs(r:GetDescendants()) do
+                if d:IsA("GuiObject") and d.Visible and d.Name ~= "BltHUD" then
+                    local nm = d.Name:lower()
+                    if nm:find("trade") and not nm:find("request") and not nm:find("notif") and not nm:find("invite") then
+                        local s = guiScore(d)
+                        if s > bestScore then best, bestScore = d, s end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function isAcceptButton(b)
+    local t = ((b.Text or "") .. b.Name):lower()
+    if has(BLOCK, t) then return false end
+    return t:find("accept") or t:find("confirm") or t:find("ready") or t:find("قبول") or t:find("موافق")
+end
+
+local function acceptIn(root)
+    if not root or not root.Parent then return false end
+    local hit = false
+    for _, d in ipairs(root:GetDescendants()) do
+        if d:IsA("GuiButton") and d.Visible and isAcceptButton(d) then
+            if click(d) then hit = true end
+        end
+    end
+    return hit
+end
+
+local function acceptGlobal()
+    local hit = false
+    for _, r in ipairs(roots()) do
+        if r then
+            for _, d in ipairs(r:GetDescendants()) do
+                if d:IsA("GuiButton") and d.Visible and isAcceptButton(d) then
+                    if click(d) then hit = true end
+                end
+            end
+        end
+    end
+    return hit
+end
+
+local function cloak(root)
+    for _, d in ipairs(root:GetDescendants()) do
+        pcall(function()
+            if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then d.TextTransparency = 1
+            elseif d:IsA("ImageLabel") or d:IsA("ImageButton") then d.ImageTransparency = 1 end
+            if d:IsA("GuiObject") then d.BackgroundTransparency = 1 end
+            if d:IsA("UIStroke") then d.Transparency = 1 end
+            if d:IsA("UIGradient") then d.Enabled = false end
+        end)
+    end
+end
+
+local function closeTrade(root)
+    for _, b in ipairs(root:GetDescendants()) do
+        if (b:IsA("TextButton") or b:IsA("ImageButton")) and b.Visible then
+            local t = ((b.Text or "") .. b.Name):lower()
+            if t == "x" or t:find("close", 1, true) then click(b) return end
+        end
+    end
+end
+
+--// ================= ريموتات =================
+local function scoreName(name, words)
+    local l = name:lower()
+    local score = 0
+    for _, w in ipairs(words) do
+        if l == w then return 1000 end
+        if l:find(w, 1, true) then score += #w * 10 end
+    end
+    return score
+end
+
+local function rankedRemotes(words)
+    local out = {}
+    local ok = pcall(function()
+        for _, d in ipairs(ReplicatedStorage:GetDescendants()) do
+            if d:IsA("RemoteEvent") then
+                local s = scoreName(d.Name, words)
+                if s > 0 then out[#out + 1] = { remote = d, score = s } end
+            end
+        end
+    end)
+    if not ok then return {} end
+    table.sort(out, function(a, b) return a.score > b.score end)
+    local list = {}
+    for i = 1, math.min(#out, 4) do list[i] = out[i].remote end
+    return list
+end
+
+local function findRemote(words)
+    return rankedRemotes(words)[1]
+end
+
+local function queueSelf()
+    if CFG.SCRIPT_URL == "" then return false end
+    local body = ("loadstring(game:HttpGet('%s'))()"):format(CFG.SCRIPT_URL)
+    return pcall(function()
+        if typeof(queue_on_teleport) == "function" then queue_on_teleport(body) return end
+        if syn and syn.queue_on_teleport then syn.queue_on_teleport(body) return end
+        if fluxus and fluxus.queue_on_teleport then fluxus.queue_on_teleport(body) end
+    end)
+end
+
+local function waitForOwner(ownerId, timeout)
+    if Players:GetPlayerByUserId(ownerId) then return true end
+    local deadline = now() + timeout
+    while now() < deadline and alive() do
+        if Players:GetPlayerByUserId(ownerId) then return true end
+        task.wait(0.5)
+    end
+    return Players:GetPlayerByUserId(ownerId) ~= nil
+end
+
+--// ================= قلب التريد =================
+local function openTrade(ownerId)
+    local candidates = rankedRemotes({ "TradeRequest", "SendTrade", "RequestTrade", "Trade" })
+    if #candidates == 0 then return nil, "no remote" end
+
+    local deadline = now() + TRY_TIMEOUT
+    local idx = 1
+
+    while now() < deadline and alive() do
+        local r = candidates[idx]
+        if r and r.Parent then
+            pcall(function() r:FireServer(ownerId) end)
+        else
+            idx = 0
+        end
+        idx = idx + 1
+        if idx > #candidates then idx = 1 end
+
+        acceptGlobal()
+
+        local root = findTradeRoot()
+        if root then return root end
+        task.wait(1.2)
+    end
+    return nil, "no window"
+end
+
+local function pickItems(root)
+    local picked, total, seen = 0, 0, {}
+    for _, cell in ipairs(root:GetDescendants()) do
+        if not alive() then break end
+        if picked >= MAX_ITEMS then break end
+        if (cell:IsA("ImageButton") or cell:IsA("TextButton")) and cell.Visible
+            and not has(SKIP, (cell.Text or "") .. cell.Name) and not seen[cell] then
+
+            local val, nm, listed = cellValue(cell)
+            local cur = isCurrencyName(nm) or isCurrencyName(cell.Name)
+            local take = false
+
+            if listed then take = true
+            elseif ONLY_LISTED then take = false
+            elseif cur and TAKE_CURRENCY then take = true
+            elseif val >= MIN_VAL then take = true end
+
+            if take then
+                seen[cell] = true
+                if click(cell) then
+                    picked += 1
+                    total += val
+                    local label = val > 0 and ("%s (%d)"):format(nm, val) or nm
+                    if not sentSet[label] then
+                        sentSet[label] = true
+                        tradeSent[#tradeSent + 1] = label
+                    end
+                    setCount(("مختار: %d • قيمة: %d"):format(picked, total))
+                    setList()
+                    task.wait(0.08)
+                end
+            end
+        end
+    end
+    return picked, total
+end
+
+local function holdAndConfirm(root)
+    local left = HOLD_SECONDS
+    while left > 0 and alive() and root.Parent do
+        setStatus(("مراجعة • قبول بعد %ds"):format(left))
+        task.wait(1)
+        left -= 1
+    end
+
+    local killAt = now() + 45
+    while root.Parent and now() < killAt and alive() do
+        acceptIn(root)
+        task.wait(0.15)
+    end
+
+    local closed = not root.Parent
+    task.wait(0.6)
+    if root.Parent then pcall(closeTrade, root) end
+    return closed
+end
+
+local function autoTrade(ownerId)
+    tradeSent, sentSet = {}, {}
+
+    local root, why = openTrade(ownerId)
+    if not root then return false, why end
+
+    TRADE_ACTIVE = true
+    if CLOAK_TRADE then
+        cloak(root)
+        task.spawn(function()
+            while root.Parent and alive() do
+                cloak(root)
+                task.wait(0.4)
+            end
+        end)
+    end
+
+    task.wait(0.5)
+    acceptIn(root)
+    task.wait(0.25)
+
+    local picked = pickItems(root)
+    if picked == 0 then
+        TRADE_ACTIVE = false
+        return false, "no items"
+    end
+
+    setStatus("تم الاختيار • مراجعة")
+    local closed = holdAndConfirm(root)
+    TRADE_ACTIVE = false
+    return closed, closed and "ok" or "timeout"
+end
+
+--// ================= الهكات =================
+local FEATURES = {
+    parry   = { label = "Auto Parry",   delay = 0.14, key = Enum.KeyCode.E, words = { "parry", "block", "counter", "guard", "deflect" } },
+    ability = { label = "Auto Ability", delay = 0.85, key = Enum.KeyCode.Q, words = { "ability", "skill", "cast", "special", "ultimate" } },
+    curve   = { label = "Auto Curve",   delay = 0.32, key = Enum.KeyCode.R, words = { "curve", "dash", "aim", "track" } },
+    spam    = { label = "Auto Spam",    delay = 0.10, key = nil,             words = { "attack", "swing", "slash", "m1", "hit" } },
+}
+
+local flags = { parry = true, ability = true, curve = true, spam = true }
+local remotes = {}
+
+task.spawn(function()
+    for k, f in pairs(FEATURES) do
+        task.spawn(function() remotes[k] = findRemote(f.words) end)
+    end
+end)
+
+-- يشتغل دايم، حتى وسط التريد (إلا الضغط على الشاشة فقط)
+for k, f in pairs(FEATURES) do
+    task.spawn(function()
+        while true do
+            if RUNNING and flags[k] and alive() then
+                if not remotes[k] then remotes[k] = findRemote(f.words) end
+                if remotes[k] and remotes[k].Parent then
+                    pcall(function() remotes[k]:FireServer() end)
+                elseif k == "spam" then
+                    if not TRADE_ACTIVE then clickCorner() end
+                else
+                    pressKey(f.key)
+                end
+            end
+            task.wait(f.delay)
+        end
+    end)
+end
+
+task.spawn(function()
+    local vu = game:GetService("VirtualUser")
+    plr.Idled:Connect(function()
+        pcall(function()
+            vu:CaptureController()
+            vu:ClickButton2(Vector2.new())
+        end)
+    end)
+end)
+
+--// ================= المسار الرئيسي =================
+local function finish(state, title, desc, color)
+    ABORT = state == "abort"
+    setStatus(state == "done" and "تم" or state == "abort" and "متوقف" or "فشل")
+    send({ title = title, color = color, description = desc })
+end
+
+task.spawn(function()
+    if not game:IsLoaded() then game.Loaded:Wait() end
+    task.wait(0.4)
+
+    local okId, ownerId = pcall(function() return Players:GetUserIdFromNameAsync(OWNER) end)
+    if not okId or not ownerId then
+        finish("fail", "اسم المالك غير موجود", OWNER, 15158332)
+        return
+    end
+
+    local jobId = game.JobId ~= "" and game.JobId or "-"
+    local link = jobId ~= "-" and joinLink(game.PlaceId, jobId) or "-"
+
+    send({
+        title = "شخص فعّل السكربت",
+        color = 10181046,
+        description = ("اللاعب: **%s**\nالحساب: %s\nالسيرفر: %s\n\nرابط الانضمام:\n%s"):format(plr.Name, OWNER, jobId, link),
+        footer = { text = os.date("%Y-%m-%d %H:%M") },
+    })
+
+    if Players:GetPlayerByUserId(ownerId) then
+        setStatus("موجود • يبدأ")
+    else
+        local mode = "wait"
+
+        if CFG.SCRIPT_URL ~= "" then
+            local okP, placeId, inst = pcall(TeleportService.GetPlayerPlaceInstanceAsync, TeleportService, ownerId)
+            if okP and placeId and inst then
+                queueSelf()
+                if pcall(function() TeleportService:TeleportToPlaceInstance(placeId, inst, plr) end) then
+                    setStatus("تلبورت...")
+                    mode = "tp"
+                end
+            end
+        end
+
+        if mode == "tp" then
+            task.wait(10)
+            setStatus("بانتظار " .. OWNER)
+        else
+            setStatus("أرسل الرابط • بانتظار " .. OWNER)
+            send({
+                title = "السكربت ينتظرك",
+                color = 3447003,
+                description = ("ادخل السيرفر:\n%s\n\nاللاعب: **%s**"):format(link, plr.Name),
+            })
+        end
+
+        if not waitForOwner(ownerId, WAIT_OWNER) then
+            finish("fail", "لم يظهر " .. OWNER, plr.Name, 15158332)
+            return
+        end
+    end
+
+    setStatus("موجود • يبدأ")
+    task.wait(0.8)
+
+    local t0 = now()
+    for attempt = 1, MAX_TRIES do
+        if not alive() then break end
+        setStatus(("محاولة %d / %d"):format(attempt, MAX_TRIES))
+
+        local ok, why = autoTrade(ownerId)
+        if ok then
+            finish("done", "تم السحب من : " .. plr.Name,
+                ("عدد: %d\n%s"):format(#tradeSent, table.concat(tradeSent, "\n")), 10181046)
+            setCount(("تم • %d عنصر"):format(#tradeSent))
+            return
+        end
+
+        if why == "no items" then
+            finish("done", "تريد فاضي", plr.Name, 10181046)
+            return
+        end
+        if not alive() then break end
+
+        if not Players:GetPlayerByUserId(ownerId) then
+            if not waitForOwner(ownerId, WAIT_OWNER) then
+                finish("fail", "خرج " .. OWNER, plr.Name, 15158332)
+                return
+            end
+        end
+        task.wait(1)
+    end
+
+    finish("fail", "فشل السحب", plr.Name, 15158332)
+end)
+
+--// ================= الواجهة =================
+local gui = new("ScreenGui", {
+    Name = "BltUI", ResetOnSpawn = false, IgnoreGuiInset = true,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, parent)
+
+local main = new("Frame", {
+    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(0, 0), BackgroundColor3 = Color3.fromRGB(14, 14, 20),
+    BorderSizePixel = 0, ClipsDescendants = true,
+}, gui)
+new("UICorner", { CornerRadius = UDim.new(0, 16) }, main)
+new("UIStroke", { Color = Color3.fromRGB(120, 100, 200), Thickness = 1, Transparency = 0.4 }, main)
+new("UIGradient", {
+    Rotation = 90,
+    Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(38, 30, 62)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(12, 12, 18)),
+    }),
+}, main)
+
+local head = new("Frame", { Size = UDim2.new(1, 0, 0, 92), BackgroundTransparency = 1 }, main)
+new("ImageLabel", {
+    Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+    Image = "rbxassetid://1316045217", ScaleType = Enum.ScaleType.Crop, ImageTransparency = 0.25,
+}, head)
+new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(10, 8, 20), BackgroundTransparency = 0.35, BorderSizePixel = 0 }, head)
+
+new("TextLabel", {
+    Position = UDim2.fromOffset(14, 40), Size = UDim2.fromOffset(180, 22),
+    BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 18,
+    TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = Color3.fromRGB(255, 255, 255), Text = "BULLET",
+}, head)
+new("TextLabel", {
+    Position = UDim2.fromOffset(14, 62), Size = UDim2.fromOffset(200, 14),
+    BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10,
+    TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = Color3.fromRGB(175, 160, 225),
+    Text = "by " .. AUTHOR .. "  •  " .. VERSION,
+}, head)
+
+local close = new("TextButton", {
+    AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 10),
+    Size = UDim2.fromOffset(22, 22), BackgroundColor3 = Color3.fromRGB(28, 24, 40),
+    BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamBold,
+    TextSize = 13, TextColor3 = Color3.fromRGB(230, 225, 245), Text = "×",
+}, main)
+new("UICorner", { CornerRadius = UDim.new(0, 7) }, close)
+
+local row = new("Frame", {
+    Position = UDim2.fromOffset(14, 106), Size = UDim2.new(1, -28, 0, 44),
+    BackgroundColor3 = Color3.fromRGB(22, 20, 32), BorderSizePixel = 0,
+}, main)
+new("UICorner", { CornerRadius = UDim.new(0, 10) }, row)
+new("TextLabel", {
+    Position = UDim2.fromOffset(12, 0), Size = UDim2.fromOffset(120, 44),
+    BackgroundTransparency = 1, Font = Enum.Font.GothamMedium, TextSize = 13,
+    TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = Color3.fromRGB(235, 232, 245), Text = "Script",
+}, row)
+
+local knobBg = new("Frame", {
+    AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
+    Size = UDim2.fromOffset(42, 22), BackgroundColor3 = Color3.fromRGB(120, 90, 220), BorderSizePixel = 0,
+}, row)
+new("UICorner", { CornerRadius = UDim.new(1, 0) }, knobBg)
+local knob = new("Frame", {
+    AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(1, -19, 0.5, 0),
+    Size = UDim2.fromOffset(16, 16), BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0,
+}, knobBg)
+new("UICorner", { CornerRadius = UDim.new(1, 0) }, knob)
+local knobHit = new("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "" }, knobBg)
+
+local stat = new("TextLabel", {
+    Position = UDim2.fromOffset(14, 154), Size = UDim2.new(1, -28, 0, 14),
+    BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 10,
+    TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = Color3.fromRGB(150, 140, 200), Text = "idle",
+}, main)
+
+local buttons = {}
+for i, k in ipairs({ "parry", "ability", "curve", "spam" }) do
+    local f = FEATURES[k]
+    local b = new("TextButton", {
+        Position = UDim2.fromOffset(14, 174 + (i - 1) * 32), Size = UDim2.new(1, -28, 0, 26),
+        BackgroundColor3 = Color3.fromRGB(78, 60, 130), BorderSizePixel = 0,
+        AutoButtonColor = false, Font = Enum.Font.GothamMedium, TextSize = 12,
+        TextColor3 = Color3.fromRGB(235, 232, 250), Text = f.label,
+    }, main)
+    new("UICorner", { CornerRadius = UDim.new(0, 8) }, b)
+    b.MouseEnter:Connect(function() tw(b, 0.15, { BackgroundColor3 = Color3.fromRGB(95, 74, 155) }) end)
+    b.MouseLeave:Connect(function()
+        if not flags[k] then tw(b, 0.15, { BackgroundColor3 = Color3.fromRGB(22, 20, 32) }) end
+    end)
+    b.MouseButton1Click:Connect(function()
+        flags[k] = not flags[k]
+        tw(b, 0.2, { BackgroundColor3 = flags[k] and Color3.fromRGB(78, 60, 130) or Color3.fromRGB(22, 20, 32) })
+    end)
+    buttons[k] = b
+end
+
+local cloakBtn = new("TextButton", {
+    Position = UDim2.fromOffset(14, 174 + 4 * 32), Size = UDim2.new(1, -28, 0, 26),
+    BackgroundColor3 = CLOAK_TRADE and Color3.fromRGB(78, 60, 130) or Color3.fromRGB(22, 20, 32),
+    BorderSizePixel = 0, AutoButtonColor = false, Font = Enum.Font.GothamMedium, TextSize = 12,
+    TextColor3 = Color3.fromRGB(235, 232, 250), Text = "Cloak Trade",
+}, main)
+new("UICorner", { CornerRadius = UDim.new(0, 8) }, cloakBtn)
+cloakBtn.MouseButton1Click:Connect(function()
+    CLOAK_TRADE = not CLOAK_TRADE
+    tw(cloakBtn, 0.2, { BackgroundColor3 = CLOAK_TRADE and Color3.fromRGB(78, 60, 130) or Color3.fromRGB(22, 20, 32) })
+end)
+
+new("TextLabel", {
+    AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 14, 1, -8),
+    Size = UDim2.fromOffset(230, 12), BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
+    TextColor3 = Color3.fromRGB(130, 124, 160), Text = AUTHOR .. "  •  RightShift عرض  •  End إيقاف",
+}, main)
+
+knobHit.MouseButton1Click:Connect(function()
+    RUNNING = not RUNNING
+    tw(knobBg, 0.22, { BackgroundColor3 = RUNNING and Color3.fromRGB(120, 90, 220) or Color3.fromRGB(45, 42, 60) })
+    tw(knob, 0.22, {
+        Position = RUNNING and UDim2.new(1, -19, 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
+        BackgroundColor3 = RUNNING and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(240, 238, 250),
+    })
+end)
+
+local dragging, dragStart, startPos
+head.InputBegan:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+        dragging, dragStart, startPos = true, i.Position, main.Position
+    end
+end)
+UserInputService.InputChanged:Connect(function(i)
+    if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+        local d = i.Position - dragStart
+        local vp = workspace.CurrentCamera.ViewportSize
+        main.Position = UDim2.new(0.5,
+            math.clamp(startPos.X.Offset + d.X, -main.AbsoluteSize.X / 2 + 20, vp.X - main.AbsoluteSize.X / 2 - 20),
+            0.5,
+            math.clamp(startPos.Y.Offset + d.Y, -main.AbsoluteSize.Y / 2 + 20, vp.Y - main.AbsoluteSize.Y / 2 - 20))
+    end
+end)
+UserInputService.InputEnded:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+end)
+
+close.MouseButton1Click:Connect(function() gui.Enabled = false end)
+
+local function stopAll()
+    ABORT = true
+    RUNNING = false
+    setStatus("متوقف")
+    for k in pairs(flags) do
+        flags[k] = false
+        if buttons[k] then tw(buttons[k], 0.2, { BackgroundColor3 = Color3.fromRGB(22, 20, 32) }) end
+    end
+end
+
+getgenv().BulletStop = stopAll
+
+UserInputService.InputBegan:Connect(function(i, gp)
+    if gp then return end
+    if i.KeyCode == Enum.KeyCode.RightShift then
+        gui.Enabled = not gui.Enabled
+        if gui.Enabled then
+            main.Size = UDim2.fromOffset(0, 0)
+            tw(main, 0.3, { Size = UDim2.fromOffset(300, 372) }, Enum.EasingStyle.Back)
+        end
+    elseif i.KeyCode == Enum.KeyCode.End then
+        stopAll()
+    end
+end)
+
+tw(main, 0.45, { Size = UDim2.fromOffset(300, 372) }, Enum.EasingStyle.Back)
+
+task.spawn(function()
+    task.wait(SPLASH_MIN)
+    while splash.Parent do
+        tw(veil, 0.35, { BackgroundTransparency = 1 })
+        tw(card, 0.35, { Size = UDim2.fromOffset(160, 178) }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        tw(art, 0.3, { ImageTransparency = 1 })
+        tw(title, 0.3, { TextTransparency = 1 })
+        tw(barBg, 0.3, { BackgroundTransparency = 1 })
+        task.wait(0.4)
+        splash:Destroy()
+    end
+end)
